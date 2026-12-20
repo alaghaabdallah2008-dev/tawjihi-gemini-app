@@ -1,60 +1,110 @@
+
 import { GoogleGenAI } from "@google/genai";
 
-const MAX_MESSAGES = 40;
-const MAX_CHARS = 8000;
+const MAX_FILE_SIZE = 3 * 1024 * 1024;
 
-function buildContents(body) {
-  const { messages, message } = body || {};
-
-  if (Array.isArray(messages)) {
-    const contents = messages
-      .slice(-MAX_MESSAGES)
-      .map((m) => ({
-        role: m && m.role === "model" ? "model" : "user",
-        text: typeof (m && m.text) === "string" ? m.text.slice(0, MAX_CHARS) : "",
-      }))
-      .filter((m) => m.text.trim())
-      .map((m) => ({ role: m.role, parts: [{ text: m.text }] }));
-
-    // The conversation must start with the user's turn.
-    while (contents.length && contents[0].role === "model") contents.shift();
-
-    return contents.length ? contents : null;
-  }
-
-  if (typeof message === "string" && message.trim()) {
-    return message.trim();
-  }
-
-  return null;
-}
+const ai = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+});
 
 export default async function handler(req, res) {
   if (req.method !== "POST") {
-    return res.status(405).json({ error: "Method not allowed" });
+    return res.status(405).json({
+      error: "Method not allowed",
+    });
   }
 
   try {
-    const contents = buildContents(req.body);
-
-    if (!contents) {
-      return res.status(400).json({ error: "الرجاء إدخال سؤال أو رسالة." });
+    if (!process.env.GEMINI_API_KEY) {
+      return res.status(500).json({
+        error: "GEMINI_API_KEY is not configured",
+      });
     }
 
-    const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+    const { messages = [] } = req.body || {};
+
+    if (!Array.isArray(messages)) {
+      return res.status(400).json({
+        error: "Invalid messages format",
+      });
+    }
+
+    const contents = [];
+
+    for (const message of messages) {
+      if (!message || !["user", "model"].includes(message.role)) {
+        continue;
+      }
+
+      const parts = [];
+
+      if (Array.isArray(message.parts) && message.parts.length > 0) {
+        for (const part of message.parts) {
+          if (part.text) {
+            parts.push({ text: part.text });
+          }
+
+          if (part.inlineData) {
+            const data = part.inlineData.data;
+            const mimeType = part.inlineData.mimeType;
+
+            if (!data || !mimeType) continue;
+
+            if (
+              !mimeType.startsWith("image/") &&
+              mimeType !== "application/pdf"
+            ) {
+              continue;
+            }
+
+            const estimatedSize = Math.ceil(data.length * 0.75);
+
+            if (estimatedSize > MAX_FILE_SIZE) {
+              return res.status(413).json({
+                error: "An attachment exceeds the 3 MB limit",
+              });
+            }
+
+            parts.push({
+              inlineData: {
+                mimeType,
+                data,
+              },
+            });
+          }
+        }
+      } else if (message.text) {
+        parts.push({ text: message.text });
+      }
+
+      if (parts.length > 0) {
+        contents.push({
+          role: message.role,
+          parts,
+        });
+      }
+    }
+
+    if (contents.length === 0) {
+      return res.status(400).json({
+        error: "No valid messages provided",
+      });
+    }
 
     const response = await ai.models.generateContent({
       model: "gemini-3.5-flash-lite",
       contents,
-      config: {
-        systemInstruction:
-          "جاوب مباشرة وبشكل طبيعي. لا تنهِ ردودك بعبارات مثل «كيف يمكنني مساعدتك؟» أو «هل تحتاج شيئاً آخر؟» أو أي عرض مساعدة في آخر الرد.",
-      },
     });
 
-    return res.status(200).json({ reply: response.text });
+    return res.status(200).json({
+      reply: response.text || "لم يتم إنشاء رد.",
+    });
+
   } catch (error) {
-    console.error("Gemini API error:", error);
-    return res.status(500).json({ error: "حدث خطأ أثناء الاتصال بالنموذج." });
+    console.error("Gemini API Error:", error);
+
+    return res.status(500).json({
+      error: "حدث خطأ أثناء الاتصال بالذكاء الاصطناعي.",
+    });
   }
 }
