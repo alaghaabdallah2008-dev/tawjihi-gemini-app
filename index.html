@@ -169,25 +169,34 @@
       messagesDiv.scrollTop = messagesDiv.scrollHeight;
     }
 
+    const history = [];
+
     async function sendMessage() {
       const text = input.value.trim();
       if (!text || sendBtn.disabled) return;
 
       addMsg(text, "user");
+      history.push({ role: "user", text });
       input.value = "";
       sendBtn.disabled = true;
 
+      let replied = false;
       try {
         const res = await fetch("/api/chat", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ message: text }),
+          body: JSON.stringify({ messages: history }),
         });
         const data = await res.json();
+        if (data.reply) {
+          history.push({ role: "model", text: data.reply });
+          replied = true;
+        }
         addMsg(data.reply || data.error || "لا يوجد رد.", "bot");
       } catch (err) {
         addMsg("تعذّر الاتصال بالسيرفر.", "bot");
       } finally {
+        if (!replied) history.pop();
         sendBtn.disabled = false;
         input.focus();
       }
