@@ -618,7 +618,7 @@
       <div class="attachment-strip" id="attachmentStrip" hidden></div>
       <form class="composer" id="composer" autocomplete="off">
         <input id="fileInput" type="file" accept="image/*,application/pdf,text/plain,text/markdown,text/csv" multiple hidden />
-        <button class="attach-btn" id="attachBtn" type="button" aria-label="إرفاق ملف" title="إرفاق صورة أو PDF أو ملف نصي">
+        <button class="attach-btn" id="attachBtn" type="button" aria-label="إرفاق ملف" title="إرفاق ملف أو لصق صورة/ملف من الحافظة باستخدام Ctrl+V">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.4 11.1 12.2 20.3a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg>
         </button>
         <textarea id="userInput" rows="1" placeholder="اكتب سؤالك هنا..." aria-label="اكتب سؤالك" enterkeyhint="send"></textarea>
@@ -1045,7 +1045,16 @@
             catch (_) { parts.push({ text: "\\nتعذر قراءة الملف النصي: " + file.name }); }
           }
         });
-        chatHistory.push({ role: "user", text: text || "يرجى مراجعة المرفقات.", parts });
+        chatHistory.push({
+          role: "user",
+          text: text || "يرجى مراجعة المرفقات.",
+          parts,
+          attachments: files.map((file) => ({
+            name: file.name,
+            mimeType: file.mimeType,
+            data: file.data
+          }))
+        });
         const bot = addBot();
         bot.prose.innerHTML = DOTS;
         toBottom(true);
@@ -1173,29 +1182,131 @@
           list.push(chat);
           activeId = chat.id;
         }
-        chat.messages = chatHistory.map((m) => ({ role: m.role, text: m.text }));
+        chat.messages = chatHistory.map((m, messageIndex) => ({
+          role: m.role,
+          text: m.text,
+          parts: (m.parts || []).filter((part) => typeof part.text === "string").map((part) => ({ text: part.text })),
+          attachmentIds: (m.attachments || []).map((file, attachmentIndex) =>
+            `${chat.id}:${messageIndex}:${attachmentIndex}`
+          )
+        }));
         chat.updatedAt = Date.now();
-        writeAll(list);
-        renderList();
+
+        // Save binary attachments in IndexedDB; keep only small references in localStorage.
+        saveChatAttachments(chat.id, chatHistory).then(() => {
+          writeAll(list);
+          renderList();
+        }).catch((error) => {
+          console.error("تعذر حفظ المرفقات:", error);
+          writeAll(list);
+          renderList();
+        });
       }
 
-      function openChat(id) {
+      const ATTACHMENT_DB_NAME = "tawjihi_attachment_store";
+      const ATTACHMENT_DB_VERSION = 1;
+      let attachmentDBPromise = null;
+
+      function openAttachmentDB() {
+        if (attachmentDBPromise) return attachmentDBPromise;
+        attachmentDBPromise = new Promise((resolve, reject) => {
+          if (!("indexedDB" in window)) {
+            reject(new Error("IndexedDB غير متاح في هذا المتصفح"));
+            return;
+          }
+          const request = indexedDB.open(ATTACHMENT_DB_NAME, ATTACHMENT_DB_VERSION);
+          request.onupgradeneeded = () => {
+            const db = request.result;
+            if (!db.objectStoreNames.contains("attachments")) {
+              db.createObjectStore("attachments", { keyPath: "id" });
+            }
+          };
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => reject(request.error || new Error("فشل فتح قاعدة المرفقات"));
+        });
+        return attachmentDBPromise;
+      }
+
+      async function saveChatAttachments(chatId, messages) {
+        const db = await openAttachmentDB();
+        const tx = db.transaction("attachments", "readwrite");
+        const store = tx.objectStore("attachments");
+        messages.forEach((message, messageIndex) => {
+          (message.attachments || []).forEach((file, attachmentIndex) => {
+            store.put({
+              id: `${chatId}:${messageIndex}:${attachmentIndex}`,
+              name: file.name || "مرفق",
+              mimeType: file.mimeType || "application/octet-stream",
+              data: file.data || ""
+            });
+          });
+        });
+        await new Promise((resolve, reject) => {
+          tx.oncomplete = resolve;
+          tx.onerror = () => reject(tx.error || new Error("فشل حفظ المرفقات"));
+          tx.onabort = () => reject(tx.error || new Error("تم إلغاء حفظ المرفقات"));
+        });
+      }
+
+      async function loadChatAttachments(ids = []) {
+        if (!ids.length) return [];
+        const db = await openAttachmentDB();
+        const tx = db.transaction("attachments", "readonly");
+        const store = tx.objectStore("attachments");
+        const requests = ids.map((id) => new Promise((resolve, reject) => {
+          const request = store.get(id);
+          request.onsuccess = () => resolve(request.result || null);
+          request.onerror = () => reject(request.error);
+        }));
+        const records = await Promise.all(requests);
+        return records.filter(Boolean).map(({ name, mimeType, data }) => ({
+          name, mimeType, data,
+          preview: mimeType.startsWith("image/") ? `data:${mimeType};base64,${data}` : ""
+        }));
+      }
+
+      async function openChat(id) {
         const chat = readAll().find((c) => c.id === id);
         if (!chat) { renderList(); return; }
         if (id === activeId) { closeDrawerIfMobile(); return; }
         resetView();
         activeId = id;
-        chat.messages.forEach((m) => chatHistory.push({ role: m.role, text: m.text }));
         thread.classList.add("has-msgs");
-        chat.messages.forEach((m) => {
-          if (m.role === "user") addUser(m.text, false);
-          else {
+
+        for (const m of chat.messages) {
+          let files = [];
+          try {
+            files = await loadChatAttachments(m.attachmentIds || []);
+          } catch (error) {
+            console.error("تعذر استعادة المرفقات:", error);
+          }
+
+          const parts = Array.isArray(m.parts) && m.parts.length
+            ? m.parts.map((part) => ({ text: part.text }))
+            : (m.text ? [{ text: m.text }] : []);
+          files.forEach((file) => {
+            if (file.mimeType.startsWith("image/") || file.mimeType === "application/pdf") {
+              parts.push({ inlineData: { mimeType: file.mimeType, data: file.data } });
+            }
+          });
+
+          chatHistory.push({
+            role: m.role,
+            text: m.text,
+            parts,
+            attachments: files
+          });
+
+          if (m.role === "user") {
+            addUser(m.text, false, files);
+          } else {
             const bot = addBot();
             bot.prose.innerHTML = render(m.text);
             typesetMath(bot.prose);
             addActions(bot, m.text);
           }
-        });
+        }
+
         thread.querySelectorAll(".row").forEach((r) => { r.style.animation = "none"; });
         toBottom(false);
         renderList();
@@ -1356,6 +1467,55 @@
       fileInput.addEventListener("change", async () => {
         try { await addSelectedFiles(fileInput.files); }
         finally { fileInput.value = ""; }
+      });
+      // Paste images and files directly from the clipboard (Ctrl+V / Cmd+V).
+      input.addEventListener("paste", async (event) => {
+        const clipboard = event.clipboardData;
+        if (!clipboard) return;
+
+        const pastedFiles = [];
+        const seen = new Set();
+
+        const addClipboardFile = (file) => {
+          if (!file) return;
+          const mimeType = detectMimeType(file);
+          const allowed = mimeType.startsWith("image/") ||
+            mimeType === "application/pdf" ||
+            ["text/plain", "text/markdown", "text/csv"].includes(mimeType);
+          if (!allowed) return;
+
+          let candidate = file;
+          if (!candidate.name || candidate.name === "image.png") {
+            const ext = mimeType === "image/jpeg" ? "jpg" :
+              mimeType === "image/webp" ? "webp" :
+              mimeType === "application/pdf" ? "pdf" :
+              mimeType === "text/plain" ? "txt" :
+              mimeType === "text/markdown" ? "md" :
+              mimeType === "text/csv" ? "csv" : "png";
+            const name = `clipboard-${Date.now()}-${pastedFiles.length + 1}.${ext}`;
+            candidate = new File([candidate], name, {
+              type: mimeType,
+              lastModified: Date.now()
+            });
+          }
+
+          const key = `${candidate.name}:${candidate.size}:${candidate.type}`;
+          if (seen.has(key)) return;
+          seen.add(key);
+          pastedFiles.push(candidate);
+        };
+
+        // Clipboard items support screenshots/images and copied files in most browsers.
+        for (const item of Array.from(clipboard.items || [])) {
+          if (item.kind === "file") addClipboardFile(item.getAsFile());
+        }
+        // Fallback for browsers that expose files but not file-kind clipboard items.
+        for (const file of Array.from(clipboard.files || [])) addClipboardFile(file);
+
+        if (pastedFiles.length) {
+          event.preventDefault();
+          await addSelectedFiles(pastedFiles);
+        }
       });
       form.addEventListener("submit", (e) => { e.preventDefault(); submit(); });
       input.addEventListener("input", () => { autosize(); syncSend(); });
