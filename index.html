@@ -484,6 +484,25 @@
     }
     textarea:focus-visible { outline: none; }
     textarea::placeholder { color: var(--muted); }
+    .attach-btn {
+      flex: none; display: grid; place-items: center; width: 40px; height: 40px;
+      color: var(--gold); background: transparent; border: 1px solid var(--gold-faint);
+      border-radius: 50%; cursor: pointer;
+    }
+    .attach-btn:hover { background: rgba(229,191,90,.1); }
+    .attachment-strip {
+      max-width: var(--col); margin: 0 auto 8px; display: flex; flex-wrap: wrap;
+      gap: 7px; padding-inline: 6px;
+    }
+    .attachment-chip {
+      display: flex; align-items: center; gap: 7px; max-width: 100%;
+      padding: 6px 9px; border: 1px solid var(--gold-faint); border-radius: 12px;
+      background: rgba(21,40,87,.75); color: var(--text); font-size: 12px;
+    }
+    .attachment-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 190px; }
+    .attachment-chip button { border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 17px; }
+    .attachment-chip img { width: 28px; height: 28px; object-fit: cover; border-radius: 5px; }
+    .composer { padding-inline-start: 8px; }
     .send {
       flex: none;
       display: grid;
@@ -571,7 +590,12 @@
     </div>
 
     <footer class="composer-wrap">
+      <div class="attachment-strip" id="attachmentStrip" hidden></div>
       <form class="composer" id="composer" autocomplete="off">
+        <input id="fileInput" type="file" accept="image/*,application/pdf,text/plain,text/markdown,text/csv" multiple hidden />
+        <button class="attach-btn" id="attachBtn" type="button" aria-label="إرفاق ملف" title="إرفاق صورة أو PDF أو ملف نصي">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.4 11.1 12.2 20.3a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg>
+        </button>
         <textarea id="userInput" rows="1" placeholder="اكتب سؤالك هنا..." aria-label="اكتب سؤالك" enterkeyhint="send"></textarea>
         <button class="send" id="sendBtn" type="submit" aria-label="إرسال" title="إرسال" disabled></button>
       </form>
@@ -590,6 +614,9 @@
       const form = $("composer");
       const input = $("userInput");
       const sendBtn = $("sendBtn");
+      const fileInput = $("fileInput");
+      const attachBtn = $("attachBtn");
+      const attachmentStrip = $("attachmentStrip");
       const jump = $("jump");
       const newBtn = $("newChat");
       const app = $("app");
@@ -745,6 +772,9 @@
 
       /* ---------- State ---------- */
       const chatHistory = [];
+      let pendingFiles = [];
+      const MAX_FILE_BYTES = 2 * 1024 * 1024;
+      const MAX_TOTAL_BYTES = 3 * 1024 * 1024;
       let state = "idle"; // idle | loading | typing
       let session = 0;
       let ctrl = null;
@@ -752,7 +782,52 @@
       let cancelReveal = null;
       let activeId = null;
 
-      function syncSend() { sendBtn.disabled = state === "idle" && !input.value.trim(); }
+      function syncSend() { sendBtn.disabled = state === "idle" && !input.value.trim() && pendingFiles.length === 0; }
+
+      function renderAttachments() {
+        attachmentStrip.textContent = "";
+        attachmentStrip.hidden = pendingFiles.length === 0;
+        pendingFiles.forEach((file, index) => {
+          const chip = el("div", "attachment-chip");
+          if (file.preview) {
+            const img = new Image(); img.src = file.preview; img.alt = ""; chip.append(img);
+          } else {
+            const ico = el("strong"); ico.textContent = file.mimeType === "application/pdf" ? "PDF" : "TXT"; chip.append(ico);
+          }
+          const name = el("span"); name.textContent = file.name; name.title = file.name;
+          const remove = el("button"); remove.type = "button"; remove.textContent = "×";
+          remove.setAttribute("aria-label", "إزالة " + file.name);
+          remove.addEventListener("click", () => { pendingFiles.splice(index, 1); renderAttachments(); syncSend(); });
+          chip.append(name, remove); attachmentStrip.append(chip);
+        });
+      }
+
+      function fileToData(file) {
+        return new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result).split(",")[1] || "");
+          reader.onerror = reject;
+          reader.readAsDataURL(file);
+        });
+      }
+
+      async function addSelectedFiles(fileList) {
+        const allowed = file => file.type.startsWith("image/") || file.type === "application/pdf" ||
+          ["text/plain", "text/markdown", "text/csv"].includes(file.type) ||
+          /\\.(txt|md|csv)$/i.test(file.name);
+        for (const file of Array.from(fileList || [])) {
+          if (!allowed(file)) { alert("نوع الملف غير مدعوم. أرفق صورة أو PDF أو TXT أو MD أو CSV."); continue; }
+          if (file.size > MAX_FILE_BYTES) { alert("حجم الملف يتجاوز 2 ميجابايت: " + file.name); continue; }
+          const total = pendingFiles.reduce((n, f) => n + f.size, 0);
+          if (total + file.size > MAX_TOTAL_BYTES) { alert("إجمالي المرفقات لا يمكن أن يتجاوز 3 ميجابايت في الرسالة الواحدة."); break; }
+          if (pendingFiles.length >= 5) { alert("يمكن إرفاق 5 ملفات كحد أقصى في الرسالة الواحدة."); break; }
+          const mimeType = file.type || (file.name.toLowerCase().endsWith(".csv") ? "text/csv" : "text/plain");
+          const data = await fileToData(file);
+          pendingFiles.push({ name: file.name, mimeType, data, size: file.size,
+            preview: mimeType.startsWith("image/") ? URL.createObjectURL(file) : "" });
+        }
+        renderAttachments(); syncSend();
+      }
       function setState(s) {
         state = s;
         sendBtn.innerHTML = s === "idle" ? ICON.up : ICON.stop;
@@ -769,12 +844,18 @@
       /* ---------- DOM helpers ---------- */
       function el(tag, cls) { const n = document.createElement(tag); if (cls) n.className = cls; return n; }
 
-      function addUser(text, scroll = true) {
+      function addUser(text, scroll = true, fileNames = []) {
         thread.classList.add("has-msgs");
         const row = el("div", "row user");
         const bubble = el("div", "bubble");
         bubble.dir = "auto";
-        bubble.textContent = text;
+        bubble.textContent = text || "مرفقات";
+        if (fileNames.length) {
+          const files = el("div", "attachment-strip");
+          files.style.margin = "8px 0 0";
+          fileNames.forEach(name => { const chip = el("div", "attachment-chip"); chip.textContent = "📎 " + name; files.append(chip); });
+          bubble.append(files);
+        }
         row.append(bubble);
         thread.append(row);
         if (scroll) toBottom(true);
@@ -879,10 +960,21 @@
       }
 
       /* ---------- Sending ---------- */
-      async function send(text, retryRow) {
+      async function send(text, retryRow, files = []) {
         const my = session;
-        if (retryRow) retryRow.remove(); else addUser(text);
-        chatHistory.push({ role: "user", text });
+        const fileNames = files.map(f => f.name);
+        if (retryRow) retryRow.remove(); else addUser(text, true, fileNames);
+        const parts = [];
+        if (text) parts.push({ text });
+        files.forEach(file => {
+          if (file.mimeType.startsWith("image/") || file.mimeType === "application/pdf") {
+            parts.push({ inlineData: { mimeType: file.mimeType, data: file.data } });
+          } else {
+            try { parts.push({ text: "\\n\\nمحتوى الملف (" + file.name + "):\\n" + decodeURIComponent(escape(atob(file.data))) }); }
+            catch (_) { parts.push({ text: "\\nتعذر قراءة الملف النصي: " + file.name }); }
+          }
+        });
+        chatHistory.push({ role: "user", text: text || "يرجى مراجعة المرفقات.", parts });
         const bot = addBot();
         bot.prose.innerHTML = DOTS;
         toBottom(true);
@@ -930,11 +1022,14 @@
       function submit() {
         if (state !== "idle") { stop(); return; }
         const text = input.value.trim();
-        if (!text) return;
+        if (!text && !pendingFiles.length) return;
+        const files = pendingFiles.slice();
+        pendingFiles = [];
+        renderAttachments();
         input.value = "";
         autosize();
         syncSend();
-        send(text);
+        send(text, null, files);
       }
 
       function resetView() {
@@ -952,6 +1047,8 @@
       function newChat() {
         resetView();
         input.value = "";
+        pendingFiles = [];
+        renderAttachments();
         autosize();
         syncSend();
         scroller.scrollTop = 0;
@@ -1183,6 +1280,11 @@
         if (e.key === "Escape" && mqMobile.matches && app.dataset.sb === "open") setSidebar(false);
       });
       window.addEventListener("storage", (e) => { if (e.key === KEY) renderList(); });
+      attachBtn.addEventListener("click", () => fileInput.click());
+      fileInput.addEventListener("change", async () => {
+        try { await addSelectedFiles(fileInput.files); }
+        finally { fileInput.value = ""; }
+      });
       form.addEventListener("submit", (e) => { e.preventDefault(); submit(); });
       input.addEventListener("input", () => { autosize(); syncSend(); });
       input.addEventListener("keydown", (e) => {
