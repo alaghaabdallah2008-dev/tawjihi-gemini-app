@@ -860,17 +860,28 @@
         });
       }
 
+      function detectMimeType(file) {
+        if (file.type) return file.type.toLowerCase();
+        const ext = (file.name.split(".").pop() || "").toLowerCase();
+        const types = {
+          png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", jpe: "image/jpeg",
+          webp: "image/webp", gif: "image/gif", bmp: "image/bmp", svg: "image/svg+xml",
+          heic: "image/heic", heif: "image/heif", avif: "image/avif",
+          pdf: "application/pdf", txt: "text/plain", md: "text/markdown", csv: "text/csv"
+        };
+        return types[ext] || "";
+      }
+
       async function addSelectedFiles(fileList) {
-        const allowed = file => file.type.startsWith("image/") || file.type === "application/pdf" ||
-          ["text/plain", "text/markdown", "text/csv"].includes(file.type) ||
-          /\.(txt|md|csv)$/i.test(file.name);
         for (const file of Array.from(fileList || [])) {
-          if (!allowed(file)) { alert("نوع الملف غير مدعوم. أرفق صورة أو PDF أو TXT أو MD أو CSV."); continue; }
+          const mimeType = detectMimeType(file);
+          const allowed = mimeType.startsWith("image/") || mimeType === "application/pdf" ||
+            ["text/plain", "text/markdown", "text/csv"].includes(mimeType);
+          if (!allowed) { alert("نوع الملف غير مدعوم. أرفق صورة أو PDF أو TXT أو MD أو CSV."); continue; }
           if (file.size > MAX_FILE_BYTES) { alert("حجم الملف يتجاوز 2 ميجابايت: " + file.name); continue; }
           const total = pendingFiles.reduce((n, f) => n + f.size, 0);
           if (total + file.size > MAX_TOTAL_BYTES) { alert("إجمالي المرفقات لا يمكن أن يتجاوز 3 ميجابايت في الرسالة الواحدة."); break; }
           if (pendingFiles.length >= 5) { alert("يمكن إرفاق 5 ملفات كحد أقصى في الرسالة الواحدة."); break; }
-          const mimeType = file.type || (file.name.toLowerCase().endsWith(".csv") ? "text/csv" : "text/plain");
           const data = await fileToData(file);
           pendingFiles.push({ name: file.name, mimeType, data, size: file.size,
             preview: mimeType.startsWith("image/") ? URL.createObjectURL(file) : "" });
