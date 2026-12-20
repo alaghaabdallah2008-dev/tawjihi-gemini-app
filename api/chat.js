@@ -19,7 +19,7 @@ export default async function handler(req, res) {
       contents: message.trim(),
       config: {
         systemInstruction:
-          "أنت مساعد تعليمي ذكي لطلاب توجيهي فلسطين. أجب باللغة العربية بوضوح وخطوات مرتبة.",
+          "أنت مساعد ذكي ومفيد. أجب عن أي سؤال بوضوح وبشكل مرتب، وبنفس لغة المستخدم.",
       },
     });
 
@@ -29,3 +29,4 @@ export default async function handler(req, res) {
     return res.status(500).json({ error: "حدث خطأ أثناء الاتصال بالنموذج." });
   }
 }
+
