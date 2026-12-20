@@ -46,6 +46,10 @@ export default async function handler(req, res) {
     const response = await ai.models.generateContent({
       model: "gemini-3.5-flash-lite",
       contents,
+      config: {
+        systemInstruction:
+          "جاوب مباشرة وبشكل طبيعي. لا تنهِ ردودك بعبارات مثل «كيف يمكنني مساعدتك؟» أو «هل تحتاج شيئاً آخر؟» أو أي عرض مساعدة في آخر الرد.",
+      },
     });
 
     return res.status(200).json({ reply: response.text });
